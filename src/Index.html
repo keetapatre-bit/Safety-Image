@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Safety Image Tracker | QMPM</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="m9 12 2 2 4-4"></path>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">Safety Image Tracker</h1>
+          <p class="brand-sub">QMPM Safety Promotion &amp; Inspection</p>
+        </div>
+      </div>
+
+      <nav class="desktop-nav" aria-label="Primary Navigation">
+        <button class="nav-pill active" data-tab="feed" onclick="switchTab('feed')">รายการทั้งหมด</button>
+        <button class="nav-pill" data-tab="create" onclick="openCreateTab()">+ บันทึกกิจกรรม</button>
+        <button class="nav-pill" data-tab="dashboard" onclick="switchTab('dashboard')">แดชบอร์ด</button>
+        <button class="nav-pill" data-tab="settings" onclick="switchTab('settings')">ฐานข้อมูล</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" title="รีเฟรชข้อมูล" onclick="loadData(true)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- Loading Banner -->
+      <div id="loadingOverlay" class="loading-banner">
+        <div class="spinner"></div>
+        <span>กำลังเชื่อมต่อ Google Sheets...</span>
+      </div>
+
+      <!-- TAB 1: FEED -->
+      <section id="tab-feed" class="tab-panel active">
+        <!-- Quick KPI Strip -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">ทั้งหมด</span>
+            <strong id="kpiTotal" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card kpi-open">
+            <span class="kpi-label">Open</span>
+            <strong id="kpiOpen" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card kpi-progress">
+            <span class="kpi-label">In Progress</span>
+            <strong id="kpiProgress" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card kpi-closed">
+            <span class="kpi-label">Closed</span>
+            <strong id="kpiClosed" class="kpi-value">0</strong>
+          </div>
+        </div>
+
+        <!-- Filters -->
+        <div class="filter-box">
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="filterSearch" type="search" placeholder="ค้นหาหัวข้อ, สถานที่, ผู้รายงาน, รหัส..." oninput="applyFilters()">
+          </div>
+          <div class="filter-row">
+            <select id="filterMonth" onchange="applyFilters()">
+              <option value="">ทุกเดือน</option>
+            </select>
+            <select id="filterDepartment" onchange="applyFilters()">
+              <option value="">ทุกแผนก</option>
+            </select>
+            <select id="filterCategory" onchange="applyFilters()">
+              <option value="">ทุกประเภท</option>
+            </select>
+            <select id="filterStatus" onchange="applyFilters()">
+              <option value="">ทุกสถานะ</option>
+            </select>
+            <button class="btn-ghost btn-sm" onclick="resetFilters()">ล้างตัวกรอง</button>
+          </div>
+        </div>
+
+        <!-- Records Grid -->
+        <div id="recordsGrid" class="records-grid"></div>
+        <div id="emptyState" class="empty-state hidden">
+          <p class="empty-title">ยังไม่มีรายการที่ตรงกับเงื่อนไข</p>
+          <p class="empty-desc">กดปุ่ม "+ บันทึกกิจกรรม" เพื่อถ่ายรูปและบันทึกข้อมูลลง Google Sheets</p>
+          <button class="btn-primary" onclick="openCreateTab()">+ บันทึกกิจกรรมใหม่</button>
+        </div>
+      </section>
+
+      <!-- TAB 2: CREATE / EDIT FORM -->
+      <section id="tab-create" class="tab-panel">
+        <div class="form-card">
+          <div class="form-header">
+            <h2 id="formHeading">บันทึกภาพกิจกรรม Safety</h2>
+            <p class="form-sub">รูปภาพจะถูกย่อขนาดอัตโนมัติและบันทึกลง Google Drive + Google Sheets</p>
+          </div>
+
+          <form id="safetyForm" onsubmit="handleFormSubmit(event)">
+            <input type="hidden" id="editRecordId" value="">
+
+            <!-- Photo Capture / Upload -->
+            <div class="photo-uploader">
+              <div id="photoPreviewBox" class="photo-preview-box hidden">
+                <img id="photoPreviewImg" src="" alt="ตัวอย่างภาพกิจกรรม">
+                <button type="button" class="photo-remove-btn" onclick="clearSelectedPhoto()">เปลี่ยน / ลบรูป</button>
+                <span id="photoMetaBadge" class="photo-meta-badge"></span>
+              </div>
+
+              <div id="photoPickerButtons" class="photo-picker-grid">
+                <label class="photo-pick-btn camera-btn">
+                  <input type="file" id="cameraInput" accept="image/*" capture="environment" onchange="handleImageSelected(this)">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                    <circle cx="12" cy="13" r="4"></circle>
+                  </svg>
+                  <span>ถ่ายภาพด้วยกล้อง</span>
+                </label>
+
+                <label class="photo-pick-btn gallery-btn">
+                  <input type="file" id="galleryInput" accept="image/*" onchange="handleImageSelected(this)">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                    <polyline points="21 15 16 10 5 21"></polyline>
+                  </svg>
+                  <span>เลือกรูปจากอัลบั้ม</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="fActivityDate">วันที่กิจกรรม *</label>
+                <input type="date" id="fActivityDate" required>
+              </div>
+
+              <div class="field">
+                <label for="fStatus">สถานะ *</label>
+                <select id="fStatus" required></select>
+              </div>
+
+              <div class="field">
+                <label for="fDepartment">แผนก / หน่วยงาน *</label>
+                <select id="fDepartment" required></select>
+              </div>
+
+              <div class="field">
+                <label for="fCategory">ประเภทกิจกรรม *</label>
+                <select id="fCategory" required></select>
+              </div>
+
+              <div class="field field-full">
+                <label for="fTitle">หัวข้อกิจกรรม / เรื่องที่พบ *</label>
+                <input type="text" id="fTitle" placeholder="เช่น กิจกรรม Safety Talk ประจำเดือน หรือ พบสายไฟชำรุด" required>
+              </div>
+
+              <div class="field">
+                <label for="fLocation">พื้นที่ / จุดตรวจ</label>
+                <input type="text" id="fLocation" placeholder="เช่น Line A, Warehouse 2">
+              </div>
+
+              <div class="field">
+                <label for="fReporterName">ผู้รายงาน / ผู้รับผิดชอบ</label>
+                <input type="text" id="fReporterName" placeholder="ชื่อ-นามสกุล">
+              </div>
+
+              <div class="field field-full">
+                <label for="fDescription">รายละเอียด</label>
+                <textarea id="fDescription" rows="3" placeholder="อธิบายรายละเอียดกิจกรรมหรือสิ่งที่ตรวจพบ..."></textarea>
+              </div>
+
+              <div class="field field-full">
+                <label for="fActionTaken">มาตรการแก้ไข / การดำเนินการ</label>
+                <textarea id="fActionTaken" rows="2" placeholder="ระบุแนวทางป้องกันหรือแก้ไข..."></textarea>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="button" class="btn-ghost" onclick="cancelForm()">ยกเลิก</button>
+              <button type="submit" id="submitBtn" class="btn-primary">บันทึกข้อมูลลง Google Sheets</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 3: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel">
+        <div class="dash-grid">
+          <div class="dash-card">
+            <h3>สรุปสถานะทั้งหมด</h3>
+            <div id="dashStatusBars" class="bar-list"></div>
+          </div>
+          <div class="dash-card">
+            <h3>แยกตามแผนก / หน่วยงาน</h3>
+            <div id="dashDeptBars" class="bar-list"></div>
+          </div>
+          <div class="dash-card dash-wide">
+            <h3>แยกตามประเภทกิจกรรม Safety</h3>
+            <div id="dashCatBars" class="bar-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS & DATABASE LINKS -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="settings-stack">
+          <div class="info-card">
+            <h3>ฐานข้อมูล Google Sheets &amp; รูปภาพ</h3>
+            <p class="muted">ข้อมูลทั้งหมดถูกจัดเก็บแบบเรียลไทม์ใน Google Sheets และรูปภาพถูกเก็บในโฟลเดอร์ Google Drive</p>
+            <div class="link-actions">
+              <a id="sheetLinkBtn" href="#" target="_blank" rel="noopener" class="btn-primary">เปิด Google Sheets</a>
+              <a id="folderLinkBtn" href="#" target="_blank" rel="noopener" class="btn-outline">เปิดโฟลเดอร์รูปภาพ (Drive)</a>
+              <button type="button" class="btn-ghost" onclick="downloadCsv()">ส่งออก CSV (ตามตัวกรอง)</button>
+            </div>
+          </div>
+
+          <div class="info-card">
+            <h3>วิธีติดตั้งเป็นแอปบนมือถือ (Add to Home Screen)</h3>
+            <ul class="guide-list">
+              <li><strong>Android (Chrome):</strong> เปิดลิงก์ Web App นี้ &rarr; กดปุ่มเมนู ⋮ &rarr; เลือก <em>Add to Home screen / ติดตั้งแอป</em></li>
+              <li><strong>iPhone / iPad (Safari):</strong> เปิดลิงก์ Web App นี้ &rarr; กดปุ่ม Share &rarr; เลือก <em>Add to Home Screen</em></li>
+              <li><strong>การปรับแต่งตัวเลือก Dropdown:</strong> แก้ไขรายชื่อแผนก, ประเภท หรือสถานะได้โดยตรงที่แท็บ <code>Master_Config</code> ใน Google Sheets</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Mobile Navigation">
+      <button class="bnav-item active" data-tab="feed" onclick="switchTab('feed')">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="7" height="7"></rect>
+          <rect x="14" y="3" width="7" height="7"></rect>
+          <rect x="14" y="14" width="7" height="7"></rect>
+          <rect x="3" y="14" width="7" height="7"></rect>
+        </svg>
+        <span>รายการ</span>
+      </button>
+      <button class="bnav-item bnav-add" data-tab="create" onclick="openCreateTab()">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        <span>บันทึก</span>
+      </button>
+      <button class="bnav-item" data-tab="dashboard" onclick="switchTab('dashboard')">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="20" x2="18" y2="10"></line>
+          <line x1="12" y1="20" x2="12" y2="4"></line>
+          <line x1="6" y1="20" x2="6" y2="14"></line>
+        </svg>
+        <span>สรุปผล</span>
+      </button>
+      <button class="bnav-item" data-tab="settings" onclick="switchTab('settings')">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+          <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+          <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+        </svg>
+        <span>ชีต</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Record Detail Modal -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" onclick="closeModal()"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <span id="modalId" class="modal-id"></span>
+          <h3 id="modalTitle"></h3>
+        </div>
+        <button class="icon-btn" onclick="closeModal()" aria-label="ปิด">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="modalImgWrap" class="modal-img-wrap hidden">
+          <img id="modalImg" src="" alt="ภาพกิจกรรม Safety">
+          <a id="modalDriveLink" href="#" target="_blank" rel="noopener" class="drive-badge">เปิดภาพต้นฉบับใน Drive</a>
+        </div>
+        <div id="modalMetaGrid" class="modal-meta-grid"></div>
+        <div class="modal-text-block">
+          <strong>รายละเอียด</strong>
+          <p id="modalDesc">-</p>
+        </div>
+        <div class="modal-text-block">
+          <strong>การดำเนินการ / แก้ไข</strong>
+          <p id="modalAction">-</p>
+        </div>
+        <div class="modal-status-bar">
+          <span>เปลี่ยนสถานะด่วน:</span>
+          <div id="modalQuickStatus" class="quick-status-btns"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-danger-outline" onclick="confirmDeleteCurrent()">ลบรายการ</button>
+        <div class="modal-footer-right">
+          <button class="btn-outline" onclick="editCurrentRecord()">แก้ไข</button>
+          <button class="btn-primary" onclick="closeModal()">ปิด</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <?!= include('AppScript'); ?>
+</body>
+</html>

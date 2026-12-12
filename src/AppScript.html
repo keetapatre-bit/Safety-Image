@@ -1,0 +1,596 @@
+<script>
+  const state = {
+    allRecords: [],
+    filteredRecords: [],
+    config: { departments: [], categories: [], statuses: ['Open', 'In Progress', 'Closed'] },
+    stats: {},
+    spreadsheetUrl: '',
+    folderUrl: '',
+    selectedRecord: null,
+    pendingImage: null, // { base64, name, mimeType }
+    imageCache: {}
+  };
+
+  document.addEventListener('DOMContentLoaded', function () {
+    setDefaultFormDate();
+    loadData(false);
+  });
+
+  function setDefaultFormDate() {
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    document.getElementById('fActivityDate').value = yyyy + '-' + mm + '-' + dd;
+  }
+
+  function loadData(showToastAfter) {
+    setLoading(true);
+    google.script.run
+      .withSuccessHandler(function (res) {
+        setLoading(false);
+        state.allRecords = res.records || [];
+        state.config = res.config || state.config;
+        state.spreadsheetUrl = res.spreadsheetUrl || '#';
+        state.folderUrl = res.folderUrl || '#';
+
+        document.getElementById('sheetLinkBtn').href = state.spreadsheetUrl;
+        document.getElementById('folderLinkBtn').href = state.folderUrl;
+
+        populateDropdowns();
+        applyFilters();
+        if (showToastAfter) showToast('อัปเดตข้อมูลล่าสุดแล้ว');
+      })
+      .withFailureHandler(function (err) {
+        setLoading(false);
+        showToast('โหลดข้อมูลไม่สำเร็จ: ' + (err.message || err));
+      })
+      .getInitialData();
+  }
+
+  function populateDropdowns() {
+    fillSelect('fDepartment', state.config.departments, false);
+    fillSelect('fCategory', state.config.categories, false);
+    fillSelect('fStatus', state.config.statuses, false);
+
+    fillSelect('filterDepartment', state.config.departments, true, 'ทุกแผนก');
+    fillSelect('filterCategory', state.config.categories, true, 'ทุกประเภท');
+    fillSelect('filterStatus', state.config.statuses, true, 'ทุกสถานะ');
+
+    const months = [];
+    const seen = {};
+    state.allRecords.forEach(function (r) {
+      if (r.MonthYear && !seen[r.MonthYear]) {
+        seen[r.MonthYear] = true;
+        months.push(r.MonthYear);
+      }
+    });
+    months.sort().reverse();
+    fillSelect('filterMonth', months, true, 'ทุกเดือน');
+  }
+
+  function fillSelect(id, items, includeAll, allLabel) {
+    const el = document.getElementById(id);
+    const prev = el.value;
+    el.innerHTML = '';
+    if (includeAll) {
+      const optAll = document.createElement('option');
+      optAll.value = '';
+      optAll.textContent = allLabel || 'ทั้งหมด';
+      el.appendChild(optAll);
+    }
+    (items || []).forEach(function (item) {
+      const opt = document.createElement('option');
+      opt.value = item;
+      opt.textContent = item;
+      el.appendChild(opt);
+    });
+    if (prev) el.value = prev;
+  }
+
+  function applyFilters() {
+    const search = document.getElementById('filterSearch').value.trim().toLowerCase();
+    const month = document.getElementById('filterMonth').value;
+    const dept = document.getElementById('filterDepartment').value;
+    const cat = document.getElementById('filterCategory').value;
+    const status = document.getElementById('filterStatus').value;
+
+    state.filteredRecords = state.allRecords.filter(function (rec) {
+      if (month && rec.MonthYear !== month) return false;
+      if (dept && rec.Department !== dept) return false;
+      if (cat && rec.Category !== cat) return false;
+      if (status && rec.Status !== status) return false;
+      if (search) {
+        const hay = [
+          rec.ID, rec.Title, rec.Description, rec.ActionTaken,
+          rec.Department, rec.Location, rec.Category, rec.ReporterName
+        ].join(' ').toLowerCase();
+        if (hay.indexOf(search) === -1) return false;
+      }
+      return true;
+    });
+
+    renderKpis(state.filteredRecords);
+    renderFeed(state.filteredRecords);
+    renderDashboard(state.filteredRecords);
+  }
+
+  function resetFilters() {
+    document.getElementById('filterSearch').value = '';
+    document.getElementById('filterMonth').value = '';
+    document.getElementById('filterDepartment').value = '';
+    document.getElementById('filterCategory').value = '';
+    document.getElementById('filterStatus').value = '';
+    applyFilters();
+  }
+
+  function renderKpis(records) {
+    let open = 0, prog = 0, closed = 0;
+    records.forEach(function (r) {
+      if (r.Status === 'Open') open++;
+      else if (r.Status === 'In Progress') prog++;
+      else if (r.Status === 'Closed') closed++;
+    });
+    document.getElementById('kpiTotal').textContent = records.length;
+    document.getElementById('kpiOpen').textContent = open;
+    document.getElementById('kpiProgress').textContent = prog;
+    document.getElementById('kpiClosed').textContent = closed;
+  }
+
+  function renderFeed(records) {
+    const grid = document.getElementById('recordsGrid');
+    const empty = document.getElementById('emptyState');
+    grid.innerHTML = '';
+
+    if (!records.length) {
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+
+    records.forEach(function (rec) {
+      const card = document.createElement('article');
+      card.className = 'record-card';
+      card.onclick = function () { openDetailModal(rec.ID); };
+
+      const thumbWrap = document.createElement('div');
+      thumbWrap.className = 'record-thumb';
+
+      if (rec.ThumbnailUrl || rec.ImageFileId) {
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.alt = rec.Title || 'Safety Image';
+        attachDriveImageWithFallback(img, rec.ThumbnailUrl, rec.ImageFileId);
+        thumbWrap.appendChild(img);
+      } else {
+        const noImg = document.createElement('div');
+        noImg.className = 'record-no-img';
+        noImg.textContent = 'ไม่มีรูปภาพประกอบ';
+        thumbWrap.appendChild(noImg);
+      }
+
+      const pill = document.createElement('span');
+      pill.className = 'status-pill ' + statusClass(rec.Status);
+      pill.textContent = rec.Status || 'Open';
+      thumbWrap.appendChild(pill);
+
+      const body = document.createElement('div');
+      body.className = 'record-body';
+
+      const metaTop = document.createElement('div');
+      metaTop.className = 'record-meta-top';
+
+      const catTag = document.createElement('span');
+      catTag.className = 'cat-tag';
+      catTag.textContent = rec.Category || '-';
+
+      const dateSpan = document.createElement('span');
+      dateSpan.textContent = rec.ActivityDate || '';
+
+      metaTop.appendChild(catTag);
+      metaTop.appendChild(dateSpan);
+
+      const title = document.createElement('h3');
+      title.className = 'record-title';
+      title.textContent = rec.Title || '(ไม่มีหัวข้อ)';
+
+      const desc = document.createElement('p');
+      desc.className = 'record-desc';
+      desc.textContent = rec.Description || rec.ActionTaken || '-';
+
+      const footer = document.createElement('div');
+      footer.className = 'record-footer';
+      const deptSpan = document.createElement('span');
+      deptSpan.textContent = (rec.Department || '-') + (rec.Location ? ' • ' + rec.Location : '');
+      const repSpan = document.createElement('span');
+      repSpan.textContent = rec.ReporterName || '';
+      footer.appendChild(deptSpan);
+      footer.appendChild(repSpan);
+
+      body.appendChild(metaTop);
+      body.appendChild(title);
+      body.appendChild(desc);
+      body.appendChild(footer);
+
+      card.appendChild(thumbWrap);
+      card.appendChild(body);
+      grid.appendChild(card);
+    });
+  }
+
+  function renderDashboard(records) {
+    const byStatus = {};
+    const byDept = {};
+    const byCat = {};
+
+    records.forEach(function (r) {
+      byStatus[r.Status || 'Open'] = (byStatus[r.Status || 'Open'] || 0) + 1;
+      byDept[r.Department || 'ไม่ระบุ'] = (byDept[r.Department || 'ไม่ระบุ'] || 0) + 1;
+      byCat[r.Category || 'ไม่ระบุ'] = (byCat[r.Category || 'ไม่ระบุ'] || 0) + 1;
+    });
+
+    renderBarList('dashStatusBars', byStatus, records.length);
+    renderBarList('dashDeptBars', byDept, records.length);
+    renderBarList('dashCatBars', byCat, records.length);
+  }
+
+  function renderBarList(containerId, mapObj, total) {
+    const el = document.getElementById(containerId);
+    el.innerHTML = '';
+    const entries = Object.keys(mapObj).map(function (k) {
+      return [k, mapObj[k]];
+    }).sort(function (a, b) { return b[1] - a[1]; });
+
+    if (!entries.length) {
+      el.innerHTML = '<span class="muted">ยังไม่มีข้อมูล</span>';
+      return;
+    }
+
+    entries.forEach(function (entry) {
+      const label = entry[0];
+      const count = entry[1];
+      const pct = total ? Math.round((count / total) * 100) : 0;
+
+      const wrap = document.createElement('div');
+      const head = document.createElement('div');
+      head.className = 'bar-item-head';
+      head.innerHTML = '<span>' + escapeHtml(label) + '</span><strong>' + count + ' (' + pct + '%)</strong>';
+
+      const track = document.createElement('div');
+      track.className = 'bar-track';
+      const fill = document.createElement('div');
+      fill.className = 'bar-fill';
+      fill.style.width = pct + '%';
+      track.appendChild(fill);
+
+      wrap.appendChild(head);
+      wrap.appendChild(track);
+      el.appendChild(wrap);
+    });
+  }
+
+  function attachDriveImageWithFallback(imgEl, thumbUrl, fileId) {
+    if (fileId && state.imageCache[fileId]) {
+      imgEl.src = state.imageCache[fileId];
+      return;
+    }
+    imgEl.onerror = function () {
+      imgEl.onerror = null;
+      if (!fileId) return;
+      google.script.run
+        .withSuccessHandler(function (dataUrl) {
+          if (dataUrl) {
+            state.imageCache[fileId] = dataUrl;
+            imgEl.src = dataUrl;
+          }
+        })
+        .getImageDataUrl(fileId);
+    };
+    imgEl.src = thumbUrl || ('https://lh3.googleusercontent.com/d/' + fileId + '=w1000');
+  }
+
+  /* Navigation */
+  function switchTab(tabName) {
+    document.querySelectorAll('.tab-panel').forEach(function (p) {
+      p.classList.toggle('active', p.id === 'tab-' + tabName);
+    });
+    document.querySelectorAll('[data-tab]').forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-tab') === tabName);
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function openCreateTab() {
+    resetForm();
+    switchTab('create');
+  }
+
+  /* Image Compression (Canvas -> max 1280px JPEG) */
+  function handleImageSelected(input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = function (e) {
+      const img = new Image();
+      img.onload = function () {
+        const maxSide = 1280;
+        let w = img.width;
+        let h = img.height;
+        if (w > maxSide || h > maxSide) {
+          if (w > h) {
+            h = Math.round((h * maxSide) / w);
+            w = maxSide;
+          } else {
+            w = Math.round((w * maxSide) / h);
+            h = maxSide;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        const kb = Math.round((dataUrl.length * 3) / 4 / 1024);
+
+        state.pendingImage = {
+          base64: dataUrl,
+          name: file.name.replace(/\.[^.]+$/, '') + '.jpg',
+          mimeType: 'image/jpeg'
+        };
+
+        document.getElementById('photoPreviewImg').src = dataUrl;
+        document.getElementById('photoMetaBadge').textContent = w + '×' + h + ' (~' + kb + ' KB)';
+        document.getElementById('photoPreviewBox').classList.remove('hidden');
+        document.getElementById('photoPickerButtons').classList.add('hidden');
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearSelectedPhoto() {
+    state.pendingImage = null;
+    document.getElementById('cameraInput').value = '';
+    document.getElementById('galleryInput').value = '';
+    document.getElementById('photoPreviewImg').src = '';
+    document.getElementById('photoPreviewBox').classList.add('hidden');
+    document.getElementById('photoPickerButtons').classList.remove('hidden');
+  }
+
+  /* Form Create / Update */
+  function handleFormSubmit(e) {
+    e.preventDefault();
+    const editId = document.getElementById('editRecordId').value.trim();
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = true;
+    btn.textContent = 'กำลังบันทึก...';
+
+    const payload = {
+      id: editId || undefined,
+      activityDate: document.getElementById('fActivityDate').value,
+      status: document.getElementById('fStatus').value,
+      department: document.getElementById('fDepartment').value,
+      category: document.getElementById('fCategory').value,
+      title: document.getElementById('fTitle').value.trim(),
+      location: document.getElementById('fLocation').value.trim(),
+      reporterName: document.getElementById('fReporterName').value.trim(),
+      description: document.getElementById('fDescription').value.trim(),
+      actionTaken: document.getElementById('fActionTaken').value.trim()
+    };
+
+    if (state.pendingImage) {
+      payload.imageBase64 = state.pendingImage.base64;
+      payload.imageName = state.pendingImage.name;
+      payload.imageMimeType = state.pendingImage.mimeType;
+    }
+
+    const runner = google.script.run
+      .withSuccessHandler(function (saved) {
+        btn.disabled = false;
+        btn.textContent = 'บันทึกข้อมูลลง Google Sheets';
+        if (editId) {
+          const idx = state.allRecords.findIndex(function (r) { return r.ID === editId; });
+          if (idx !== -1) state.allRecords[idx] = saved;
+          showToast('อัปเดตรายการสำเร็จ');
+        } else {
+          state.allRecords.unshift(saved);
+          showToast('บันทึกรายการใหม่สำเร็จ');
+        }
+        resetForm();
+        applyFilters();
+        switchTab('feed');
+      })
+      .withFailureHandler(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'บันทึกข้อมูลลง Google Sheets';
+        showToast('เกิดข้อผิดพลาด: ' + (err.message || err));
+      });
+
+    if (editId) runner.updateRecord(payload);
+    else runner.createRecord(payload);
+  }
+
+  function resetForm() {
+    document.getElementById('safetyForm').reset();
+    document.getElementById('editRecordId').value = '';
+    document.getElementById('formHeading').textContent = 'บันทึกภาพกิจกรรม Safety';
+    document.getElementById('submitBtn').textContent = 'บันทึกข้อมูลลง Google Sheets';
+    setDefaultFormDate();
+    clearSelectedPhoto();
+  }
+
+  function cancelForm() {
+    resetForm();
+    switchTab('feed');
+  }
+
+  /* Modal */
+  function openDetailModal(id) {
+    const rec = state.allRecords.find(function (r) { return r.ID === id; });
+    if (!rec) return;
+    state.selectedRecord = rec;
+
+    document.getElementById('modalId').textContent = rec.ID;
+    document.getElementById('modalTitle').textContent = rec.Title;
+
+    const imgWrap = document.getElementById('modalImgWrap');
+    const imgEl = document.getElementById('modalImg');
+    if (rec.ThumbnailUrl || rec.ImageFileId) {
+      imgWrap.classList.remove('hidden');
+      attachDriveImageWithFallback(imgEl, rec.ThumbnailUrl, rec.ImageFileId);
+      document.getElementById('modalDriveLink').href = rec.ImageUrl || '#';
+    } else {
+      imgWrap.classList.add('hidden');
+    }
+
+    document.getElementById('modalMetaGrid').innerHTML =
+      '<div><strong>วันที่:</strong> ' + escapeHtml(rec.ActivityDate || '-') + '</div>' +
+      '<div><strong>สถานะ:</strong> ' + escapeHtml(rec.Status || '-') + '</div>' +
+      '<div><strong>แผนก:</strong> ' + escapeHtml(rec.Department || '-') + '</div>' +
+      '<div><strong>สถานที่:</strong> ' + escapeHtml(rec.Location || '-') + '</div>' +
+      '<div><strong>ประเภท:</strong> ' + escapeHtml(rec.Category || '-') + '</div>' +
+      '<div><strong>ผู้รายงาน:</strong> ' + escapeHtml(rec.ReporterName || '-') + '</div>';
+
+    document.getElementById('modalDesc').textContent = rec.Description || '-';
+    document.getElementById('modalAction').textContent = rec.ActionTaken || '-';
+
+    const quickBox = document.getElementById('modalQuickStatus');
+    quickBox.innerHTML = '';
+    (state.config.statuses || []).forEach(function (st) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'qstatus-btn' + (rec.Status === st ? ' active' : '');
+      btn.textContent = st;
+      btn.onclick = function () { quickChangeStatus(rec.ID, st); };
+      quickBox.appendChild(btn);
+    });
+
+    document.getElementById('detailModal').classList.remove('hidden');
+  }
+
+  function closeModal() {
+    document.getElementById('detailModal').classList.add('hidden');
+    state.selectedRecord = null;
+  }
+
+  function quickChangeStatus(id, newStatus) {
+    showToast('กำลังอัปเดตสถานะ...');
+    google.script.run
+      .withSuccessHandler(function (updated) {
+        const idx = state.allRecords.findIndex(function (r) { return r.ID === id; });
+        if (idx !== -1) state.allRecords[idx] = updated;
+        applyFilters();
+        openDetailModal(id);
+        showToast('เปลี่ยนสถานะเป็น ' + newStatus + ' แล้ว');
+      })
+      .withFailureHandler(function (err) {
+        showToast('อัปเดตไม่สำเร็จ: ' + (err.message || err));
+      })
+      .updateRecord({ id: id, status: newStatus });
+  }
+
+  function editCurrentRecord() {
+    const rec = state.selectedRecord;
+    if (!rec) return;
+    closeModal();
+    resetForm();
+
+    document.getElementById('editRecordId').value = rec.ID;
+    document.getElementById('formHeading').textContent = 'แก้ไขรายการ ' + rec.ID;
+    document.getElementById('submitBtn').textContent = 'อัปเดตข้อมูล';
+    document.getElementById('fActivityDate').value = rec.ActivityDate || '';
+    document.getElementById('fStatus').value = rec.Status || 'Open';
+    document.getElementById('fDepartment').value = rec.Department || '';
+    document.getElementById('fCategory').value = rec.Category || '';
+    document.getElementById('fTitle').value = rec.Title || '';
+    document.getElementById('fLocation').value = rec.Location || '';
+    document.getElementById('fReporterName').value = rec.ReporterName || '';
+    document.getElementById('fDescription').value = rec.Description || '';
+    document.getElementById('fActionTaken').value = rec.ActionTaken || '';
+
+    if (rec.ThumbnailUrl || rec.ImageFileId) {
+      attachDriveImageWithFallback(document.getElementById('photoPreviewImg'), rec.ThumbnailUrl, rec.ImageFileId);
+      document.getElementById('photoMetaBadge').textContent = 'รูปเดิม (เลือกใหม่เพื่อแทนที่)';
+      document.getElementById('photoPreviewBox').classList.remove('hidden');
+    }
+
+    switchTab('create');
+  }
+
+  function confirmDeleteCurrent() {
+    const rec = state.selectedRecord;
+    if (!rec) return;
+    if (!confirm('ต้องการลบรายการ "' + rec.Title + '" ใช่หรือไม่?')) return;
+
+    google.script.run
+      .withSuccessHandler(function () {
+        state.allRecords = state.allRecords.filter(function (r) { return r.ID !== rec.ID; });
+        closeModal();
+        applyFilters();
+        showToast('ลบรายการเรียบร้อย');
+      })
+      .withFailureHandler(function (err) {
+        showToast('ลบไม่สำเร็จ: ' + (err.message || err));
+      })
+      .deleteRecord(rec.ID);
+  }
+
+  function downloadCsv() {
+    const filters = {
+      search: document.getElementById('filterSearch').value,
+      monthYear: document.getElementById('filterMonth').value,
+      department: document.getElementById('filterDepartment').value,
+      category: document.getElementById('filterCategory').value,
+      status: document.getElementById('filterStatus').value
+    };
+    showToast('กำลังสร้างไฟล์ CSV...');
+    google.script.run
+      .withSuccessHandler(function (csvText) {
+        const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'safety-records-' + new Date().toISOString().slice(0, 10) + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      })
+      .withFailureHandler(function (err) {
+        showToast('ส่งออกไม่สำเร็จ: ' + (err.message || err));
+      })
+      .exportRecordsCsv(filters);
+  }
+
+  function setLoading(isLoading) {
+    document.getElementById('loadingOverlay').classList.toggle('hidden', !isLoading);
+  }
+
+  function statusClass(st) {
+    if (st === 'Closed') return 'status-closed';
+    if (st === 'In Progress') return 'status-in-progress';
+    return 'status-open';
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      el.classList.add('hidden');
+    }, 3000);
+  }
+</script>
